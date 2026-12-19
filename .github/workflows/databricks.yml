@@ -1,0 +1,94 @@
+name: databricks
+
+on:
+  push:
+    branches: [main]
+    paths: ['terraform/**', '.github/workflows/databricks.yml']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      stack:
+        type: choice
+        options: [workspace, sandbox]
+        default: workspace
+      action:
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+
+permissions:
+  contents: read
+
+jobs:
+  # No credentials: formatting and schema checks only.
+  validate:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        stack: [workspace, sandbox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive terraform
+      - run: terraform -chdir=terraform/${{ matrix.stack }} init -backend=false -input=false
+      - run: terraform -chdir=terraform/${{ matrix.stack }} validate
+
+  # Runs only when started by hand, so nothing is created by a push.
+  terraform:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: nonprod
+    concurrency: databricks-nonprod
+    permissions:
+      contents: read
+      id-token: write # for both AWS and Databricks
+    env:
+      AWS_REGION: us-east-1
+      DATABRICKS_AUTH_TYPE: github-oidc
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_TOKEN_AUDIENCE: ${{ secrets.DATABRICKS_ACCOUNT_ID }}
+      TF_VAR_databricks_account_id: ${{ secrets.DATABRICKS_ACCOUNT_ID }}
+      TF_VAR_pipeline_client_id: ${{ vars.DATABRICKS_CLIENT_ID }}
+      TF_VAR_admin_user: ${{ secrets.DATABRICKS_ADMIN_USER }}
+      TF_VAR_alert_email: ${{ secrets.DATABRICKS_ALERT_EMAIL }}
+      TF_IN_AUTOMATION: "true"
+      STACK: ${{ inputs.stack }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve AWS identities
+        run: bash scripts/resolve-aws-identities.sh nonprod
+        env:
+          CICD_ACCOUNT_ID: ${{ secrets.CICD_ACCOUNT_ID }}
+          NONPROD_ACCOUNT_ID: ${{ secrets.NONPROD_ACCOUNT_ID }}
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.HUB_ROLE_ARN }}
+          role-session-name: gh-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE_ARN }}
+          role-chaining: true
+          role-session-name: gh-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Init
+        run: terraform -chdir="terraform/$STACK" init -input=false -backend-config="bucket=$TF_STATE_BUCKET"
+
+      - name: ${{ inputs.action }}
+        env:
+          ACTION: ${{ inputs.action }}
+          TF_VAR_state_bucket: ${{ env.TF_STATE_BUCKET }}
+        run: |
+          case "$ACTION" in
+            plan)    args=(plan) ;;
+            apply)   args=(apply -auto-approve) ;;
+            destroy) args=(apply -destroy -auto-approve) ;;
+          esac
+          terraform -chdir="terraform/$STACK" "${args[@]}" -input=false
