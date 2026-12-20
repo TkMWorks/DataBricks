@@ -9,7 +9,7 @@ on:
     inputs:
       stack:
         type: choice
-        options: [workspace, sandbox]
+        options: [workspace, sandbox, storage]
         default: workspace
       action:
         type: choice
@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        stack: [workspace, sandbox]
+        stack: [workspace, sandbox, storage]
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3

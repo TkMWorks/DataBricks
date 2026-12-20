@@ -8,6 +8,7 @@ both sign-ins use GitHub's OIDC token.
 |---|---|
 | `terraform/workspace` | Serverless workspace (us-east-1), admin assignments, USD 10 monthly budget alert |
 | `terraform/sandbox` | One 2X-Small serverless SQL warehouse that stops after 5 idle minutes |
+| `terraform/storage` | NonProd S3 bucket, an IAM role for Unity Catalog, a storage credential and an external location, so serverless SQL can read your parquet files |
 
 ## One-time setup
 
@@ -75,16 +76,35 @@ databricks account service-principal-federation-policy create <numeric-id> --jso
 
 1. `workspace` / `plan`, then `workspace` / `apply` (takes several minutes).
 2. `sandbox` / `apply`.
-3. Sign in to the workspace and practise on `learning-2xs`. A new workspace may also have a
+3. Optional, for data in your own account: `storage` / `plan`, then `apply` (after `workspace`).
+   Upload parquet files to the bucket, then query them (see "Reading parquet from NonProd").
+4. Sign in to the workspace and practise on `learning-2xs`. A new workspace may also have a
    starter warehouse: delete it, or check its size and auto-stop.
+
+## Reading parquet from NonProd
+
+The `storage` stack puts one bucket, `tkmworks-nonprod-databricks-data-<account-id>`, and one
+role, `tkmworks-databricks-uc-access`, in NonProd. Serverless compute stays in Databricks'
+account and reaches the bucket by assuming that role, so nothing else in NonProd is opened.
+Upload files with `aws s3 cp` using a NonProd session, then in a SQL editor on `learning-2xs`:
+
+```sql
+SELECT * FROM parquet.`s3://tkmworks-nonprod-databricks-data-<account-id>/sales/` LIMIT 10;
+```
+
+- The bucket is kept unless you set `expiry_date` (YYYY-MM-DD) in the stack: then it is
+  tagged `Temporary` and the NonProd cleanup job deletes it after that date.
+- `destroy` refuses to delete a bucket that holds files. Empty it first, or set
+  `force_destroy`.
+- Cost in NonProd: S3 storage and requests only.
 
 ## Keeping cost down
 
 - The warehouse stops itself after 5 idle minutes. Close query tabs and dashboards, since
   anything that keeps querying keeps it running.
 - Detach notebooks when finished, and don't schedule jobs you don't need.
-- Done for a while: `sandbox` / `destroy`. To remove everything, destroy `sandbox` first,
-  then `workspace`. Destroying the workspace removes what is in it, so keep notebooks in Git.
+- Done for a while: `sandbox` / `destroy`. To remove everything, destroy `sandbox` and `storage`
+  first, then `workspace`. Destroying the workspace removes what is in it, so keep notebooks in Git.
 - The budget emails you; it does not stop usage.
 
 ## If something fails
@@ -93,4 +113,6 @@ databricks account service-principal-federation-policy create <numeric-id> --jso
 |---|---|
 | `Not authorized to perform sts:AssumeRoleWithWebIdentity` | Step 1 ran, and the job uses environment `nonprod` |
 | Databricks rejects the token | The policy's subject and audience match step 4 exactly |
+| `storage` fails creating the credential: "not metastore admin" or missing `CREATE STORAGE CREDENTIAL` | In the account console (Catalog > metastore), make the pipeline's service principal the metastore owner, or grant it that privilege, then re-run |
+| `storage` fails with a validation or "access denied" error on the external location | Wait a minute and re-run; the role's trust policy must hold the credential's external ID (apply recreates it) |
 | Workspace creation is refused | The service principal is an account admin, and your trial allows another workspace |
